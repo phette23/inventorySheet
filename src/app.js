@@ -1,3 +1,4 @@
+const APP_VERSION = "1.0.0"
 const ITEM_PAGE_SIZE = 100
 const BATCH_ID_CHUNK_SIZE = 40
 const DEFAULT_MAX_ROWS = 2000
@@ -208,6 +209,9 @@ function setupConfigSheet() {
   const groupRange = sheet.getRange(fieldsStartRow, 1, FIELDS.length, 1)
   if (typeof groupRange.shiftRowGroupDepth === 'function') groupRange.shiftRowGroupDepth(1)
   if (typeof sheet.collapseAllRowGroups === 'function') sheet.collapseAllRowGroups()
+
+  // Add app version 2 below final row
+  sheet.getRange(rows.length + 2, 1, rows.length + 2, 2).setValues(["Version", APP_VERSION])
 
   return spreadsheet.setActiveSheet(sheet)
 }

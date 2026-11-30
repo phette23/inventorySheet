@@ -30,6 +30,18 @@ export default [
     }
   },
   {
+    files: ['src/release.cjs'],
+    ...js.configs.recommended,
+    rules: {
+      ...js.configs.recommended.rules,
+      semi: ['warn', 'never'],
+      'no-unused-vars': ['error', { caughtErrors: 'none' }]
+    },
+    languageOptions: {
+      globals: globals.node
+    }
+  },
+  {
     files: ['**/*.html'],
     plugins: { html },
     languageOptions: {
