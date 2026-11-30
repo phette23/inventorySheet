@@ -51,24 +51,34 @@ async function main() {
         process.exit(1)
     }
 
-    // 2) Create a git tag
-    const { stderr } = await exec(`git tag v${versionInfo.fullVersion}`)
-    if (stderr) {
-        console.error(`Error adding git tag "v${versionInfo.fullVersion}":`)
-        console.error(stderr)
-        process.exit(1)
-    }
-
-    // 3) Update version in app.js
+    // 2) Update version in app.js
     const appJsPath = "src/app.js"
     try {
-        const appJs = fs.readFileSync(appJsPath)
+        const appJs = fs.readFileSync(appJsPath, { encoding: 'utf-8' })
         fs.writeFileSync(appJsPath, appJs.replace(/const APP_VERSION += +.*\n/, `const APP_VERSION = "${versionInfo.fullVersion}"\n`))
     } catch (e) {
         console.error(`Error writing new version to ${appJsPath}`)
         console.error(e)
         process.exit(1)
     }
+
+    // 3) Git add and commit, create a tag
+    await exec(`git add package.json ${appJsPath}`)
+    let { stdout, stderr } = await exec(`git commit -S -m "release: v${versionInfo.fullVersion}"`)
+    if (stderr) {
+        console.error(`Error running git commit`)
+        console.error(stderr)
+        process.exit(1)
+    }
+    if (stdout) console.log(stdout);
+
+    ({ stdout, stderr } = await exec(`git tag v${versionInfo.fullVersion}`))
+    if (stderr) {
+        console.error(`Error adding git tag "v${versionInfo.fullVersion}":`)
+        console.error(stderr)
+        process.exit(1)
+    }
+    if (stdout) console.log(stdout)
 
     console.log('Success')
 }
