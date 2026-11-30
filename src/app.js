@@ -1,6 +1,8 @@
 const APP_VERSION = "1.1.0"
 const ITEM_PAGE_SIZE = 100
-const BATCH_ID_CHUNK_SIZE = 40
+const BATCH_ID_CHUNK_SIZE = 500
+const GET_BATCH_ID_CHUNK_SIZE = 40
+const MAX_GET_PATH_LENGTH = 2000
 const DEFAULT_MAX_ROWS = 2000
 const SCELC_CENTRAL_TENANT = 'cs00000003'
 const HOLDINGS_ACTION_NOTE_FIELD = 'Holdings action note'
@@ -22,6 +24,7 @@ const CONFIG_SETTINGS = {
   cqlQuery: { label: 'CQL query', required: false, defaultValue: '' }
 }
 const FIELDS_SECTION_HEADER = 'Return fields'
+const VERSION_LABEL = 'Version'
 
 // Field descriptor modeled on Caltech Library's Boffo project.
 function Field(name, enabled, required, getValue) {
@@ -142,6 +145,7 @@ function setupConfigSheet() {
   const settingKeys = new Set(Object.values(CONFIG_SETTINGS).map(s => s.label.toLocaleLowerCase()))
   const fieldKeys = new Set(FIELDS.map(f => f.name.toLocaleLowerCase()))
   const headerKey = FIELDS_SECTION_HEADER.toLocaleLowerCase()
+  const versionKey = VERSION_LABEL.toLocaleLowerCase()
 
   const existingSettings = new Map()
   const existingFields = new Map()
@@ -162,8 +166,8 @@ function setupConfigSheet() {
         }
       } else if (fieldKeys.has(key)) {
         if (!existingFields.has(key)) existingFields.set(key, { value: parseCheckbox(row[1]), tail })
-      } else if (key === headerKey) {
-        // Rebuilt directly below CONFIG_SETTINGS.
+      } else if (key === headerKey || key === versionKey) {
+        // Rebuilt automatically (header below CONFIG_SETTINGS, version below final row).
       } else if (row.some(cell => String(cell === null || cell === undefined ? '' : cell).trim() !== '')) {
         extraRows.push(row)
       }
@@ -211,7 +215,7 @@ function setupConfigSheet() {
   if (typeof sheet.collapseAllRowGroups === 'function') sheet.collapseAllRowGroups()
 
   // Add app version 2 below final row
-  sheet.getRange(rows.length + 2, 1, 1, 2).setValues([["Version", APP_VERSION]])
+  sheet.getRange(rows.length + 2, 1, 1, 2).setValues([[VERSION_LABEL, APP_VERSION]])
 
   return spreadsheet.setActiveSheet(sheet)
 }
@@ -338,15 +342,17 @@ function http(config, path, token, body, tenant = config.tenant) {
   const status = response.getResponseCode()
   if (status < 200 || status >= 300) {
     Logger.log(`HTTP error. Response headers: ${response.getHeaders()}\nResponse body: ${response.getContentText()}`)
-    throw new Error(`FOLIO returned HTTP ${status}. Check credentials, permissions, and endpoint availability.`)
+    const err = new Error(`FOLIO returned HTTP ${status}. Check credentials, permissions, and endpoint availability.`)
+    err.status = status
+    throw err
   }
 
   return response
 }
 
-// Perform a GET request and parse the JSON response body.
-function httpJson(config, path, token, label) {
-  const response = http(config, path, token)
+// Perform a GET or POST request and parse the JSON response body.
+function httpJson(config, path, token, label, body = null) {
+  const response = http(config, path, token, body)
   try {
     return JSON.parse(response.getContentText())
   } catch (err) {
@@ -471,7 +477,7 @@ function buildCqlQuery(filter, sortBy = 'effectiveShelvingOrder') {
   return query
 }
 
-// FOLIO API request to /inventory/items
+// FOLIO API request to /inventory/items (uses POST /retrieve when the GET URL would be too long).
 function getItems(config, token) {
   const maxRows = config.maxRows || DEFAULT_MAX_ROWS
   const query = buildCqlQuery(buildFilterClauses(config))
@@ -483,7 +489,13 @@ function getItems(config, token) {
     const remaining = maxRows - items.length
     const pageSize = Math.min(ITEM_PAGE_SIZE, remaining)
     const path = `/inventory/items?limit=${pageSize}&offset=${offset}&query=${encodeURIComponent(query)}`
-    const body = httpJson(config, path, token, 'items')
+    const body = path.length > MAX_GET_PATH_LENGTH
+      ? httpJson(config, '/inventory/items/retrieve', token, 'items', {
+        query,
+        limit: pageSize,
+        offset
+      })
+      : httpJson(config, path, token, 'items')
 
     if (!body || !Array.isArray(body.items)) throw new Error('Expected an items array from FOLIO.')
 
@@ -518,22 +530,47 @@ function lookupTypeId(config, token, endpoint, arrayKey, typeName) {
   return match.id
 }
 
-// Batch-fetch FOLIO storage records by UUID in URL-safe CQL chunks.
+// Batch-fetch FOLIO storage records by UUID via POST /retrieve (large chunks),
+// falling back to URL-safe GET chunks if /retrieve is unavailable or unpermitted (403/404).
 function fetchRecordsByIds(config, token, endpoint, arrayKey, ids) {
   const uniqueIds = [...new Set(ids.filter(Boolean))]
   const byId = new Map()
+  let useRetrievePost = true
+  let i = 0
 
-  for (let i = 0; i < uniqueIds.length; i += BATCH_ID_CHUNK_SIZE) {
-    const chunk = uniqueIds.slice(i, i + BATCH_ID_CHUNK_SIZE)
+  while (i < uniqueIds.length) {
+    const chunkSize = useRetrievePost ? BATCH_ID_CHUNK_SIZE : GET_BATCH_ID_CHUNK_SIZE
+    const chunk = uniqueIds.slice(i, i + chunkSize)
     const query = `id==(${chunk.map(id => `"${escapeCql(id)}"`).join(' or ')})`
-    const path = `${endpoint}?limit=${chunk.length}&query=${encodeURIComponent(query)}`
-    const body = httpJson(config, path, token, arrayKey)
+    let body
+
+    if (useRetrievePost) {
+      try {
+        body = httpJson(config, `${endpoint}/retrieve`, token, arrayKey, {
+          query,
+          limit: chunk.length,
+          offset: 0
+        })
+      } catch (err) {
+        if (err && (err.status === 403 || err.status === 404)) {
+          Logger.log(`Falling back to chunked GET for ${endpoint} (HTTP ${err.status}).`)
+          useRetrievePost = false
+          continue
+        }
+        throw err
+      }
+    } else {
+      const path = `${endpoint}?limit=${chunk.length}&query=${encodeURIComponent(query)}`
+      body = httpJson(config, path, token, arrayKey)
+    }
+
     if (!body || !Array.isArray(body[arrayKey])) {
       throw new Error(`Expected a ${arrayKey} array from FOLIO.`)
     }
     body[arrayKey].forEach(record => {
       if (record && record.id) byId.set(record.id, record)
     })
+    i += chunk.length
   }
 
   return byId

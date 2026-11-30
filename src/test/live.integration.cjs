@@ -74,16 +74,23 @@ test('live FOLIO Stage 5 reference lookups, storage batching, and enrichment wor
     const ids = sampleInstances.instances.map(instance => instance.id)
     const fetched = context.fetchRecordsByIds(config, token, '/instance-storage/instances', 'instances', ids)
     assert.equal(fetched.size, ids.length)
+    assert.ok(requests.some(r => r.method === 'POST' && r.url.endsWith('/instance-storage/instances/retrieve') && r.status === 200))
   }
+
+  // Verify long CQL queries use POST /inventory/items/retrieve without URI length errors.
+  const longCql = `barcode==(${Array.from({ length: 120 }, (_, i) => `"NONEXISTENT-${String(i).padStart(12, '0')}"`).join(' or ')})`
+  const longResult = context.getItems(Object.assign({}, config, { cqlQuery: longCql }), token)
+  assert.ok(Array.isArray(longResult.items))
+  assert.ok(requests.some(r => r.method === 'POST' && r.url.endsWith('/inventory/items/retrieve') && r.status === 200))
 
   const result = context.createInventory(env.password)
   if (result.count > 0) {
     const headers = createdSheets[0].rows[0]
     assert.ok(headers.includes('Holdings action note'))
     assert.ok(headers.includes('OCN'))
-    assert.ok(requests.some(r => r.url.includes('/holdings-storage/holdings?')))
-    assert.ok(requests.some(r => r.url.includes('/instance-storage/instances?')))
+    assert.ok(requests.some(r => r.url.includes('/holdings-storage/holdings')))
+    assert.ok(requests.some(r => r.url.includes('/instance-storage/instances')))
   } else {
-    t.diagnostic(`Tenant "${env.tenant}" has 0 items; verified Action note/OCLC lookups and instance batching directly.`)
+    t.diagnostic(`Tenant "${env.tenant}" has 0 items; verified Action note/OCLC lookups and POST /retrieve batching directly.`)
   }
 })

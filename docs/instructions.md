@@ -71,9 +71,10 @@ The FOLIO account used in the sheet only needs **read-only** inventory permissio
 
 - In the FOLIO UI, **Inventory: View instances, holdings, and items** is sufficient for all features.
 - For minimal API permission sets:
-  - Standard exports: `inventory.items.collection.get`
+  - Standard exports: `inventory.items.collection.get` (plus `inventory.items.retrieve.collection.post` if running very long custom `CQL query` values)
   - `Holdings action note`: also `inventory-storage.holdings.collection.get` and `inventory-storage.holdings-note-types.collection.get`
   - `OCN`: also `inventory-storage.holdings.collection.get`, `inventory-storage.instances.collection.get`, and `inventory-storage.identifier-types.collection.get`
+  - Optional speedup (FOLIO Ramsons+): adding `inventory-storage.holdings.retrieve.collection.post` and `inventory-storage.instances.retrieve.collection.post` lets enrichment fetch 500 records per request instead of falling back to 40-record `GET` batches.
 
 **We strongly recommend creating an account solely for the inventory sheet with only the necessary permissions above.**
 

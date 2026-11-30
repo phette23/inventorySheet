@@ -223,8 +223,11 @@ test('setupConfigSheet creates collapsed field checkboxes and preserves existing
 
   // Re-running should be idempotent and keep one single collapsed group over all fields.
   const countAfterFirst = storedConfigRows.length
+  const appVersion = vm.runInContext('APP_VERSION', context)
+  assert.deepEqual(storedConfigRows[countAfterFirst - 1], ['Version', appVersion])
   context.setupConfigSheet()
   assert.equal(storedConfigRows.length, countAfterFirst)
+  assert.deepEqual(storedConfigRows[storedConfigRows.length - 1], ['Version', appVersion])
   assert.deepEqual(stats().rowGroups, [{ start: 11, end: 10 + fieldCount }])
 })
 
@@ -488,6 +491,38 @@ test('getItems does not flag truncation when totalRecords equals maxRows', () =>
   assert.equal(result.truncated, false)
 })
 
+test('getItems uses POST /inventory/items/retrieve when the CQL query would exceed the GET URL threshold', () => {
+  const { context, requests } = loadApp({
+    fetchImpl: (url, options) => {
+      const payload = JSON.parse(options.payload)
+      const items = Array.from({ length: payload.limit }, (_, i) => ({ id: `rec-${payload.offset + i}` }))
+      return jsonResponse({ items, totalRecords: 120 })
+    }
+  })
+
+  const longCql = `barcode==(${Array.from({ length: 120 }, (_, i) => `"BC-${String(i).padStart(12, '0')}"`).join(' or ')})`
+  const result = context.getItems(
+    { url: 'https://okapi.example.org', tenant: 'member-a', maxRows: 120, cqlQuery: longCql },
+    'tok-123'
+  )
+
+  assert.equal(result.items.length, 120)
+  assert.equal(result.truncated, false)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].url, 'https://okapi.example.org/inventory/items/retrieve')
+  assert.equal(requests[0].options.method, 'post')
+  assert.deepEqual(JSON.parse(requests[0].options.payload), {
+    query: `${longCql} sortby effectiveShelvingOrder`,
+    limit: 100,
+    offset: 0
+  })
+  assert.deepEqual(JSON.parse(requests[1].options.payload), {
+    query: `${longCql} sortby effectiveShelvingOrder`,
+    limit: 20,
+    offset: 100
+  })
+})
+
 test('createInventory skips sheet creation when zero records match', () => {
   const { context, createdSheets } = loadApp({
     configRows: [
@@ -548,7 +583,7 @@ test('createInventory enriches items with holdings action note and OCN when chec
           ]
         })
       }
-      if (url.includes('/holdings-storage/holdings?')) {
+      if (url.includes('/holdings-storage/holdings/retrieve')) {
         return jsonResponse({
           holdingsRecords: [
             {
@@ -568,7 +603,7 @@ test('createInventory enriches items with holdings action note and OCN when chec
           ]
         })
       }
-      if (url.includes('/instance-storage/instances?')) {
+      if (url.includes('/instance-storage/instances/retrieve')) {
         return jsonResponse({
           instances: [
             {
@@ -602,10 +637,14 @@ test('createInventory enriches items with holdings action note and OCN when chec
   assert.equal(col(3, 'Holdings action note'), '')
   assert.equal(col(3, 'OCN'), '')
 
-  // Deduplicated holdings query should only request h1 once alongside h2.
-  const holdingsReq = requests.find(r => r.url.includes('/holdings-storage/holdings?'))
-  assert.equal(new URL(holdingsReq.url).searchParams.get('limit'), '2')
-  assert.equal(new URL(holdingsReq.url).searchParams.get('query'), 'id==("h1" or "h2")')
+  // Deduplicated holdings POST query should only request h1 once alongside h2.
+  const holdingsReq = requests.find(r => r.url.includes('/holdings-storage/holdings/retrieve'))
+  assert.equal(holdingsReq.options.method, 'post')
+  assert.deepEqual(JSON.parse(holdingsReq.options.payload), {
+    query: 'id==("h1" or "h2")',
+    limit: 2,
+    offset: 0
+  })
 })
 
 test('enrichItems skips unnecessary lookups when only one enrichment field is selected', () => {
@@ -614,7 +653,7 @@ test('enrichItems skips unnecessary lookups when only one enrichment field is se
       if (url.includes('/identifier-types?')) {
         return jsonResponse({ identifierTypes: [{ id: 'id-oclc', name: 'OCLC' }] })
       }
-      if (url.includes('/instance-storage/instances?')) {
+      if (url.includes('/instance-storage/instances/retrieve')) {
         return jsonResponse({
           instances: [{ id: 'inst-1', identifiers: [{ identifierTypeId: 'id-oclc', value: '(OCoLC)555' }] }]
         })
@@ -636,16 +675,18 @@ test('enrichItems skips unnecessary lookups when only one enrichment field is se
   assert.equal(requests.some(r => r.url.includes('/holdings-storage/holdings')), false)
 })
 
-test('fetchRecordsByIds chunks large UUID lists into URL-safe batches', () => {
+test('fetchRecordsByIds batches large UUID lists via POST /retrieve chunks', () => {
   const { context, requests } = loadApp({
-    fetchImpl: url => {
-      const query = new URL(url).searchParams.get('query')
-      const ids = [...query.matchAll(/"([^"]+)"/g)].map(match => match[1])
+    fetchImpl: (url, options) => {
+      assert.equal(url, 'https://okapi.example.org/holdings-storage/holdings/retrieve')
+      assert.equal(options.method, 'post')
+      const payload = JSON.parse(options.payload)
+      const ids = [...payload.query.matchAll(/"([^"]+)"/g)].map(match => match[1])
       return jsonResponse({ holdingsRecords: ids.map(id => ({ id, instanceId: `inst-${id}` })) })
     }
   })
 
-  const ids = Array.from({ length: 85 }, (_, i) => `h-${i}`)
+  const ids = Array.from({ length: 1050 }, (_, i) => `h-${i}`)
   const map = context.fetchRecordsByIds(
     { url: 'https://okapi.example.org', tenant: 'member-a' },
     'tok-123',
@@ -654,11 +695,59 @@ test('fetchRecordsByIds chunks large UUID lists into URL-safe batches', () => {
     [...ids, 'h-0', '', null]
   )
 
-  assert.equal(map.size, 85)
+  assert.equal(map.size, 1050)
   assert.equal(requests.length, 3)
   assert.deepEqual(
-    requests.map(r => Number(new URL(r.url).searchParams.get('limit'))),
-    [40, 40, 5]
+    requests.map(r => JSON.parse(r.options.payload).limit),
+    [500, 500, 50]
+  )
+})
+
+test('fetchRecordsByIds falls back to 40-ID GET chunks when POST /retrieve returns 403 or 404', () => {
+  for (const fallbackStatus of [403, 404]) {
+    const { context, requests } = loadApp({
+      fetchImpl: (url, options) => {
+        if (url.endsWith('/retrieve')) {
+          return jsonResponse({ message: 'denied or missing' }, fallbackStatus)
+        }
+        assert.equal(options.method, 'get')
+        const query = new URL(url).searchParams.get('query')
+        const ids = [...query.matchAll(/"([^"]+)"/g)].map(match => match[1])
+        return jsonResponse({ holdingsRecords: ids.map(id => ({ id })) })
+      }
+    })
+
+    const ids = Array.from({ length: 85 }, (_, i) => `h-${i}`)
+    const map = context.fetchRecordsByIds(
+      { url: 'https://okapi.example.org', tenant: 'member-a' },
+      'tok-123',
+      '/holdings-storage/holdings',
+      'holdingsRecords',
+      ids
+    )
+
+    assert.equal(map.size, 85)
+    assert.equal(requests.length, 4)
+    assert.equal(requests[0].options.method, 'post')
+    assert.deepEqual(
+      requests.slice(1).map(r => Number(new URL(r.url).searchParams.get('limit'))),
+      [40, 40, 5]
+    )
+  }
+
+  // Non-403/404 errors (e.g. 500) should propagate instead of falling back.
+  const failing = loadApp({
+    fetchImpl: () => jsonResponse({ message: 'server error' }, 500)
+  })
+  assert.throws(
+    () => failing.context.fetchRecordsByIds(
+      { url: 'https://okapi.example.org', tenant: 'member-a' },
+      'tok-123',
+      '/holdings-storage/holdings',
+      'holdingsRecords',
+      ['h-1']
+    ),
+    /HTTP 500/
   )
 })
 

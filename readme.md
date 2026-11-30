@@ -24,9 +24,11 @@ Choose **FOLIO Inventory → Create inventory** and enter your FOLIO password. A
 
 The script is strictly read-only. In the FOLIO UI, standard **Inventory: View instances, holdings, and items** permissions cover everything. For minimal API permission sets:
 
-- **Standard runs:** `inventory.items.collection.get` (`/inventory/items`)
-- **With `Holdings action note` checked:** also `inventory-storage.holdings.collection.get` and `inventory-storage.holdings-note-types.collection.get`
-- **With `OCN` checked:** also `inventory-storage.holdings.collection.get` (when items omit `instanceId`), `inventory-storage.instances.collection.get`, and `inventory-storage.identifier-types.collection.get`
+- **Standard runs:** `inventory.items.collection.get` (`/inventory/items`), plus optionally `inventory.items.retrieve.collection.post` for very long custom `CQL query` strings (`/inventory/items/retrieve`)
+- **With `Holdings action note` checked:** also `inventory-storage.holdings.collection.get` (or `inventory-storage.holdings.retrieve.collection.post` for faster 500-ID batches) and `inventory-storage.holdings-note-types.collection.get`
+- **With `OCN` checked:** also `inventory-storage.holdings.collection.get` (when items omit `instanceId`), `inventory-storage.instances.collection.get` (or `inventory-storage.holdings.retrieve.collection.post` / `inventory-storage.instances.retrieve.collection.post` for faster 500-ID batches), and `inventory-storage.identifier-types.collection.get`
+
+Enrichment lookups automatically use the Ramsons+ `POST .../retrieve` endpoints in 500-ID batches when permitted and fall back to 40-ID `GET` batches on HTTP 403/404.
 
 **We strongly recommend creating an account solely for the inventory sheet with only the necessary permissions above.**
 
