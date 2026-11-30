@@ -211,7 +211,7 @@ function setupConfigSheet() {
   if (typeof sheet.collapseAllRowGroups === 'function') sheet.collapseAllRowGroups()
 
   // Add app version 2 below final row
-  sheet.getRange(rows.length + 2, 1, rows.length + 2, 2).setValues(["Version", APP_VERSION])
+  sheet.getRange(rows.length + 2, 1, 1, 2).setValues([["Version", APP_VERSION]])
 
   return spreadsheet.setActiveSheet(sheet)
 }
