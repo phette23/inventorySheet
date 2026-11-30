@@ -1,4 +1,4 @@
-const APP_VERSION = "1.1.0"
+const APP_VERSION = "1.2.0"
 const ITEM_PAGE_SIZE = 100
 const BATCH_ID_CHUNK_SIZE = 500
 const GET_BATCH_ID_CHUNK_SIZE = 40
