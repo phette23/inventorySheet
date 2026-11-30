@@ -1,4 +1,4 @@
-const APP_VERSION = "1.0.0"
+const APP_VERSION = "1.1.0"
 const ITEM_PAGE_SIZE = 100
 const BATCH_ID_CHUNK_SIZE = 40
 const DEFAULT_MAX_ROWS = 2000
